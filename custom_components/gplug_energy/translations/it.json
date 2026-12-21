@@ -53,7 +53,17 @@
         "data": {
           "polling_interval": "Intervallo di polling (secondi)",
           "auto_energy_dashboard": "Configura dashboard Energy automaticamente",
-          "auto_lovelace_card": "Registra scheda Lovelace automaticamente"
+          "auto_lovelace_card": "Registra scheda Lovelace automaticamente",
+          "counter_guard": "Proteggi i contatori di energia cumulativa",
+          "counter_guard_max_power": "Potenza massima di prelievo/immissione",
+          "counter_guard_max_gap": "Energia massima di recupero",
+          "counter_guard_reset": "Reimposta i riferimenti di protezione"
+        },
+        "data_description": {
+          "counter_guard": "Attivare solo dopo aver verificato le letture del contatore. La potenza istantanea non viene filtrata.",
+          "counter_guard_max_power": "Impostare un limite realistico per la connessione.",
+          "counter_guard_max_gap": "Dopo una lunga interruzione, aumenti maggiori richiedono una reimpostazione manuale verificata.",
+          "counter_guard_reset": "Reimpostazione una tantum dopo sostituzione del contatore o recupero verificato. Verificare le letture prima di confermare."
         }
       }
     }

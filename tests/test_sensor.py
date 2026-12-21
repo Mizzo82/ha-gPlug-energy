@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
+from unittest.mock import patch
 
 import aiohttp
 import pytest
@@ -20,6 +21,7 @@ from custom_components.gplug_energy.const import (
     CONF_AUTO_CARD,
     CONF_AUTO_ENERGY,
     CONF_CONNECTION_TYPE,
+    CONF_COUNTER_GUARD,
     CONF_DEVICE_NAME,
     CONF_HTTP_HOST,
     CONF_MQTT_TOPIC,
@@ -29,6 +31,7 @@ from custom_components.gplug_energy.const import (
     DOMAIN,
 )
 from custom_components.gplug_energy.sensor import _detect_model
+
 
 @pytest.fixture
 def expected_lingering_timers() -> bool:
@@ -40,7 +43,9 @@ TOPIC = "tele/gplugd/SENSOR"
 HTTP_URL = "http://192.168.1.50/cm?cmnd=Status+10"
 
 
-async def _setup_mqtt_entry(hass: HomeAssistant, topic: str = TOPIC) -> MockConfigEntry:
+async def _setup_mqtt_entry(
+    hass: HomeAssistant, topic: str = TOPIC, *, guard: bool = False
+) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id=f"gplug_{topic}",
@@ -49,7 +54,11 @@ async def _setup_mqtt_entry(hass: HomeAssistant, topic: str = TOPIC) -> MockConf
             CONF_MQTT_TOPIC: topic,
             CONF_DEVICE_NAME: "gPlugD",
         },
-        options={CONF_AUTO_CARD: False, CONF_AUTO_ENERGY: False},
+        options={
+            CONF_AUTO_CARD: False,
+            CONF_AUTO_ENERGY: False,
+            CONF_COUNTER_GUARD: guard,
+        },
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -173,9 +182,7 @@ async def test_mqtt_invalid_json_is_ignored(
     assert hass.states.async_entity_ids("sensor") == []
 
 
-async def test_mqtt_payload_without_sensor_data(
-    hass: HomeAssistant, mqtt_mock
-) -> None:
+async def test_mqtt_payload_without_sensor_data(hass: HomeAssistant, mqtt_mock) -> None:
     """Payloads without any numeric data create no entities."""
     await _setup_mqtt_entry(hass)
 
@@ -291,7 +298,9 @@ async def test_mqtt_custom_topic_without_stat_variant(
 # ── HTTP path ─────────────────────────────────────────────────────────────
 
 
-async def _setup_http_entry(hass: HomeAssistant) -> MockConfigEntry:
+async def _setup_http_entry(
+    hass: HomeAssistant, *, guard: bool = False
+) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="gplug_http_192.168.1.50",
@@ -301,7 +310,11 @@ async def _setup_http_entry(hass: HomeAssistant) -> MockConfigEntry:
             CONF_DEVICE_NAME: "gPlugD HTTP",
             CONF_POLLING_INTERVAL: 10,
         },
-        options={CONF_AUTO_CARD: False, CONF_AUTO_ENERGY: False},
+        options={
+            CONF_AUTO_CARD: False,
+            CONF_AUTO_ENERGY: False,
+            CONF_COUNTER_GUARD: guard,
+        },
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -497,3 +510,78 @@ async def test_http_unknown_keys_with_obis_codes_get_full_sensors(
 
     voltage = hass.states.get(_entity_id(hass, entry, "V1_32.7"))
     assert voltage.attributes["device_class"] == "voltage"
+
+
+async def test_mqtt_counter_guard_keeps_id_and_rejects_truncated_values(
+    hass: HomeAssistant, mqtt_mock
+) -> None:
+    """MQTT shares the energy guard while instantaneous power is untouched."""
+    entry = await _setup_mqtt_entry(hass, guard=True)
+
+    async def send(counter, power, now):
+        with patch("custom_components.gplug_energy.sensor.time", return_value=now):
+            async_fire_mqtt_message(
+                hass, TOPIC, json.dumps({"ENERGY": {"Ei1": counter, "Pi": power}})
+            )
+            await hass.async_block_till_done()
+
+    await send(1234.567, 0.2, 1000)
+    await send(1234.567, 0.3, 1010)
+    counter_id = _entity_id(hass, entry, "Ei1_1.8.1")
+    power_id = _entity_id(hass, entry, "Pi_1.7")
+    assert hass.states.get(counter_id).state == "1234.567"
+    await send(0, 0.4, 1020)
+    await send(123, 0.5, 1030)
+    assert hass.states.get(counter_id).state == "1234.567"
+    assert hass.states.get(power_id).state == "0.5"
+    await send(1234.568, 0.6, 1040)
+    await send(1234.569, 0.7, 1050)
+    assert hass.states.get(counter_id).state == "1234.568"
+    assert hass.states.get(counter_id).attributes["state_class"] == "total_increasing"
+
+
+async def test_http_counter_guard_keeps_last_valid_value(
+    hass: HomeAssistant, mqtt_mock, aioclient_mock
+) -> None:
+    """HTTP retries cannot publish a truncated reading or reset the counter."""
+    sample = {"ENERGY": {"Ei1": 4321.123, "Pi": 0.2}}
+    aioclient_mock.get(HTTP_URL, json=sample)
+    with patch("custom_components.gplug_energy.sensor.time", return_value=1000):
+        entry = await _setup_http_entry(hass, guard=True)
+    counter_id = _entity_id(hass, entry, "Ei1_1.8.1")
+
+    async def poll(counter, power, now, dt):
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(HTTP_URL, json={"ENERGY": {"Ei1": counter, "Pi": power}})
+        with patch("custom_components.gplug_energy.sensor.time", return_value=now):
+            async_fire_time_changed(hass, dt)
+            await hass.async_block_till_done()
+
+    start = dt_util.utcnow()
+    await poll(4321.123, 0.3, 1010, start + timedelta(seconds=11))
+    assert hass.states.get(counter_id).state == "4321.123"
+    await poll(0, 0.4, 1020, start + timedelta(seconds=22))
+    assert hass.states.get(counter_id).state == "4321.123"
+
+
+async def test_mqtt_guard_ignores_retained_and_duplicate_aliases(
+    hass: HomeAssistant, mqtt_mock
+) -> None:
+    """A retained message or two aliases in one message cannot confirm a counter."""
+    entry = await _setup_mqtt_entry(hass, guard=True)
+
+    async def send(data, now, retain=False):
+        with patch("custom_components.gplug_energy.sensor.time", return_value=now):
+            async_fire_mqtt_message(
+                hass, TOPIC, json.dumps({"ENERGY": data}), retain=retain
+            )
+            await hass.async_block_till_done()
+
+    await send({"Ei1": 0, "Pi": 0.4}, 1000, True)
+    counter_id = _entity_id(hass, entry, "Ei1_1.8.1")
+    assert hass.states.get(counter_id).state == "unknown"
+    assert hass.states.get(_entity_id(hass, entry, "Pi_1.7")).state == "0.4"
+    await send({"Ei1": 100.123, "Ei1_1.8.1": 100.123}, 1010)
+    assert hass.states.get(counter_id).state == "unknown"
+    await send({"Ei1": 100.123}, 1020)
+    assert hass.states.get(counter_id).state == "100.123"

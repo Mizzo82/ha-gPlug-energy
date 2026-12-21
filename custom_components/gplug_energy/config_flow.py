@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from uuid import uuid4
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
@@ -14,6 +15,11 @@ from .const import (
     CONF_AUTO_CARD,
     CONF_AUTO_ENERGY,
     CONF_CONNECTION_TYPE,
+    CONF_COUNTER_GUARD,
+    CONF_COUNTER_GUARD_GENERATION,
+    CONF_COUNTER_GUARD_MAX_GAP,
+    CONF_COUNTER_GUARD_MAX_POWER,
+    CONF_COUNTER_GUARD_RESET,
     CONF_DEVICE_NAME,
     CONF_HTTP_HOST,
     CONF_MQTT_TOPIC,
@@ -22,6 +28,8 @@ from .const import (
     CONNECTION_MQTT,
     DEFAULT_AUTO_CARD,
     DEFAULT_AUTO_ENERGY,
+    DEFAULT_COUNTER_GUARD_MAX_GAP,
+    DEFAULT_COUNTER_GUARD_MAX_POWER,
     DEFAULT_DEVICE_NAME,
     DEFAULT_MQTT_TOPIC,
     DEFAULT_POLLING_INTERVAL,
@@ -177,7 +185,14 @@ class GPlugOptionsFlowHandler(OptionsFlow):
     ) -> ConfigFlowResult:
         """Manage the options."""
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            options = dict(user_input)
+            if options.pop(CONF_COUNTER_GUARD_RESET, False):
+                options[CONF_COUNTER_GUARD_GENERATION] = uuid4().hex
+            elif generation := self.config_entry.options.get(
+                CONF_COUNTER_GUARD_GENERATION
+            ):
+                options[CONF_COUNTER_GUARD_GENERATION] = generation
+            return self.async_create_entry(title="", data=options)
 
         connection_type = self.config_entry.data.get(
             CONF_CONNECTION_TYPE, CONNECTION_MQTT
@@ -196,6 +211,39 @@ class GPlugOptionsFlowHandler(OptionsFlow):
         schema_dict: dict = {
             vol.Optional(CONF_AUTO_ENERGY, default=auto_energy): bool,
             vol.Optional(CONF_AUTO_CARD, default=auto_card): bool,
+            vol.Optional(
+                CONF_COUNTER_GUARD,
+                default=self.config_entry.options.get(CONF_COUNTER_GUARD, False),
+            ): bool,
+            vol.Optional(
+                CONF_COUNTER_GUARD_MAX_POWER,
+                default=self.config_entry.options.get(
+                    CONF_COUNTER_GUARD_MAX_POWER, DEFAULT_COUNTER_GUARD_MAX_POWER
+                ),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=1,
+                    max=1000,
+                    step=1,
+                    unit_of_measurement="kW",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Optional(
+                CONF_COUNTER_GUARD_MAX_GAP,
+                default=self.config_entry.options.get(
+                    CONF_COUNTER_GUARD_MAX_GAP, DEFAULT_COUNTER_GUARD_MAX_GAP
+                ),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=1,
+                    max=10000,
+                    step=1,
+                    unit_of_measurement="kWh",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Optional(CONF_COUNTER_GUARD_RESET, default=False): bool,
         }
 
         if connection_type == CONNECTION_HTTP:

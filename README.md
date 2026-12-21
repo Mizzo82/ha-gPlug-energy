@@ -110,6 +110,19 @@ Das Topic findest du in der gPlug Web-UI unter **Information** oder im MQTT Expl
 
 ---
 
+### Optionaler Schutz für Energie-Zählerstände
+
+Bei fehlerhaften oder unvollständigen Smart-Meter-Telegrammen können einzelne kumulative Zählerstände vorübergehend auf null oder kleinere Werte fallen. Home Assistant kann das bei `total_increasing` als Zähler-Reset interpretieren und dadurch zu hohe Energie- und Kostenstatistiken berechnen.
+
+Der optionale Zählerschutz kann in den Integrationsoptionen aktiviert werden. Er gilt für bekannte kumulative Energiezähler in kWh, sowohl bei HTTP als auch bei MQTT. Momentanleistung, Spannung und Strom bleiben unverändert. Entitäts-IDs, Einheiten und Zustandsklassen bleiben unverändert.
+
+- Vor der ersten Aktivierung die aktuellen Zählerstände am physischen Zähler bzw. gPlug prüfen. Ohne gespeicherten Referenzwert werden die ersten zwei plausiblen, zeitlich getrennten Werte zur Initialisierung verwendet. Zwei identische, fehlerhafte Telegramme sind grundsätzlich nicht sicher erkennbar.
+- Ein neuer Stand muss monoton sein, innerhalb der konfigurierten Leistungsgrenze liegen und durch einen folgenden Messwert bestätigt werden. MQTT-Retain-Nachrichten werden nicht zur Bestätigung verwendet.
+- Die Leistungsgrenze (Standard 30 kW) und der maximale Nachholwert nach einem Unterbruch (Standard 20 kWh) sind an die Installation anzupassen. Die Standardeinstellung ist deaktiviert, um bestehende Installationen und legitime Zähler-Resets nicht ungefragt zu verändern.
+- Der letzte bestätigte Zählerstand wird gespeichert. Bei abgewiesenen Werten bleibt der bisherige Stand erhalten; beim Start kann der Sensor bis zur Bestätigung zunächst unbekannt sein. Die Anzeige verzögert sich um eine gültige Messung.
+- Nach einem tatsächlichen Zählerwechsel oder einer plausiblen Zunahme oberhalb der Nachholgrenze die realen Zählerstände prüfen und erst dann die einmalige Option zum Zurücksetzen der Schutz-Referenzwerte verwenden. Diese Funktion korrigiert keine bereits fehlerhaften Statistiken.
+- Schutz und gespeicherte Referenzwerte ersetzen keine Prüfung der Quelle. Nach Verlust der Speicherdatei oder einem Backup-Restore die Initialisierung erneut kontrollieren.
+
 ## Energy Dashboard
 
 Die Integration konfiguriert das Energy Dashboard **automatisch** 30 Sekunden nach dem Start. Falls du es manuell einrichten willst:
