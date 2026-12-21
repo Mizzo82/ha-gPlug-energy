@@ -53,7 +53,17 @@
         "data": {
           "polling_interval": "Abfrageintervall (Sekunden)",
           "auto_energy_dashboard": "Energy Dashboard automatisch konfigurieren",
-          "auto_lovelace_card": "Lovelace-Karte automatisch registrieren"
+          "auto_lovelace_card": "Lovelace-Karte automatisch registrieren",
+          "counter_guard": "Kumulative Energiezähler schützen",
+          "counter_guard_max_power": "Maximale Bezugs-/Einspeiseleistung",
+          "counter_guard_max_gap": "Maximaler akzeptierter Energie-Nachholwert",
+          "counter_guard_reset": "Schutz-Referenzwerte zurücksetzen"
+        },
+        "data_description": {
+          "counter_guard": "Erst aktivieren, wenn die aktuellen Zählerstände geprüft wurden. Momentanleistung bleibt ungefiltert.",
+          "counter_guard_max_power": "Realistische Obergrenze für den Anschluss festlegen.",
+          "counter_guard_max_gap": "Nach längerer Unterbrechung erfordern grössere Zunahmen ein geprüftes manuelles Zurücksetzen.",
+          "counter_guard_reset": "Einmaliges Zurücksetzen bei geprüftem Zählerwechsel oder Nachholwert. Zählerstände vor Bestätigung prüfen."
         }
       }
     }

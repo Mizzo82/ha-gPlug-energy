@@ -80,6 +80,15 @@ DEFAULT_DEVICE_NAME = "gPlugD"
 DEFAULT_AUTO_ENERGY = True
 DEFAULT_AUTO_CARD = True
 
+# Optional protection for physical lifetime energy counters.
+CONF_COUNTER_GUARD = "counter_guard"
+CONF_COUNTER_GUARD_MAX_POWER = "counter_guard_max_power"
+CONF_COUNTER_GUARD_MAX_GAP = "counter_guard_max_gap"
+CONF_COUNTER_GUARD_RESET = "counter_guard_reset"
+CONF_COUNTER_GUARD_GENERATION = "counter_guard_generation"
+DEFAULT_COUNTER_GUARD_MAX_POWER = 30.0
+DEFAULT_COUNTER_GUARD_MAX_GAP = 20.0
+
 # ── OBIS-Code Sensor Mapping ──────────────────────────────────────────────
 # Maps gPlug Tasmota script variable names to human-readable sensor configs.
 # The gPlug Tasmota scripts use a JSON prefix (e.g. "ENERGY" or custom)

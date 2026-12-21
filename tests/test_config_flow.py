@@ -11,6 +11,13 @@ from custom_components.gplug_energy.const import (
     CONF_AUTO_CARD,
     CONF_AUTO_ENERGY,
     CONF_CONNECTION_TYPE,
+    CONF_COUNTER_GUARD,
+    CONF_COUNTER_GUARD_MAX_GAP,
+    CONF_COUNTER_GUARD_MAX_POWER,
+    CONF_COUNTER_GUARD_RESET,
+    CONF_COUNTER_GUARD_GENERATION,
+    DEFAULT_COUNTER_GUARD_MAX_GAP,
+    DEFAULT_COUNTER_GUARD_MAX_POWER,
     CONF_DEVICE_NAME,
     CONF_HTTP_HOST,
     CONF_MQTT_TOPIC,
@@ -207,7 +214,13 @@ async def test_options_flow_mqtt(hass: HomeAssistant, mock_setup_entry) -> None:
         result["flow_id"], {CONF_AUTO_ENERGY: False, CONF_AUTO_CARD: True}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options == {CONF_AUTO_ENERGY: False, CONF_AUTO_CARD: True}
+    assert entry.options == {
+        CONF_AUTO_ENERGY: False,
+        CONF_AUTO_CARD: True,
+        CONF_COUNTER_GUARD: False,
+        CONF_COUNTER_GUARD_MAX_GAP: DEFAULT_COUNTER_GUARD_MAX_GAP,
+        CONF_COUNTER_GUARD_MAX_POWER: DEFAULT_COUNTER_GUARD_MAX_POWER,
+    }
 
 
 async def test_options_flow_http(hass: HomeAssistant, mock_setup_entry) -> None:
@@ -241,4 +254,56 @@ async def test_options_flow_http(hass: HomeAssistant, mock_setup_entry) -> None:
         CONF_AUTO_ENERGY: True,
         CONF_AUTO_CARD: False,
         CONF_POLLING_INTERVAL: 30,
+        CONF_COUNTER_GUARD: False,
+        CONF_COUNTER_GUARD_MAX_GAP: DEFAULT_COUNTER_GUARD_MAX_GAP,
+        CONF_COUNTER_GUARD_MAX_POWER: DEFAULT_COUNTER_GUARD_MAX_POWER,
     }
+
+
+async def test_counter_guard_reset_is_one_shot(
+    hass: HomeAssistant, mock_setup_entry
+) -> None:
+    """The reset checkbox creates a generation token, not a persistent reset flag."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="guard_options",
+        data={
+            CONF_CONNECTION_TYPE: CONNECTION_MQTT,
+            CONF_MQTT_TOPIC: "tele/test/SENSOR",
+        },
+        options={CONF_AUTO_ENERGY: False, CONF_AUTO_CARD: False},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_AUTO_ENERGY: False,
+            CONF_AUTO_CARD: False,
+            CONF_COUNTER_GUARD: True,
+            CONF_COUNTER_GUARD_MAX_POWER: 42,
+            CONF_COUNTER_GUARD_MAX_GAP: 36,
+            CONF_COUNTER_GUARD_RESET: True,
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    generation = entry.options[CONF_COUNTER_GUARD_GENERATION]
+    assert CONF_COUNTER_GUARD_RESET not in entry.options
+    assert entry.options[CONF_COUNTER_GUARD_MAX_POWER] == 42
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_AUTO_ENERGY: False,
+            CONF_AUTO_CARD: False,
+            CONF_COUNTER_GUARD: True,
+            CONF_COUNTER_GUARD_MAX_POWER: 42,
+            CONF_COUNTER_GUARD_MAX_GAP: 36,
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_COUNTER_GUARD_GENERATION] == generation
+    assert CONF_COUNTER_GUARD_RESET not in entry.options
+    await hass.async_block_till_done()

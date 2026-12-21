@@ -53,7 +53,17 @@
         "data": {
           "polling_interval": "Intervalle d'interrogation (secondes)",
           "auto_energy_dashboard": "Configurer le tableau de bord Energy automatiquement",
-          "auto_lovelace_card": "Enregistrer la carte Lovelace automatiquement"
+          "auto_lovelace_card": "Enregistrer la carte Lovelace automatiquement",
+          "counter_guard": "Protéger les compteurs d’énergie cumulée",
+          "counter_guard_max_power": "Puissance maximale d’importation/exportation",
+          "counter_guard_max_gap": "Énergie maximale de rattrapage",
+          "counter_guard_reset": "Réinitialiser les références de protection"
+        },
+        "data_description": {
+          "counter_guard": "Activer uniquement après vérification des relevés du compteur. La puissance instantanée reste inchangée.",
+          "counter_guard_max_power": "Définir une limite réaliste pour le raccordement.",
+          "counter_guard_max_gap": "Après une longue interruption, les augmentations plus importantes nécessitent une réinitialisation manuelle vérifiée.",
+          "counter_guard_reset": "Réinitialisation unique après un remplacement du compteur ou un rattrapage vérifié. Vérifier les relevés avant confirmation."
         }
       }
     }

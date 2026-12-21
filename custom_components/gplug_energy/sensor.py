@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import timedelta
+from time import time
 from typing import Any
 
 import aiohttp
@@ -45,6 +47,7 @@ from .const import (
     SENSOR_TYPES_ENERGY,
     detect_obis_key,
 )
+from .guard_storage import GuardStorage, async_create_guard
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -84,82 +87,123 @@ async def async_setup_entry(
     connection_type = config_entry.data.get(CONF_CONNECTION_TYPE, CONNECTION_MQTT)
     device_name = config_entry.data.get(CONF_DEVICE_NAME, "gPlugD")
 
+    # Keep a single per-entry lock across reloads. Old in-flight callbacks
+    # finish saving before a replacement feed loads its persisted anchors.
+    locks = hass.data.setdefault(DOMAIN, {})
+    lock = locks.setdefault(config_entry.entry_id, asyncio.Lock())
+    async with lock:
+        guard = await async_create_guard(hass, config_entry)
+        feed = SensorFeed(config_entry, async_add_entities, device_name, guard, lock)
+    config_entry.async_on_unload(feed.stop)
+
     if connection_type == CONNECTION_MQTT:
-        await _setup_mqtt_sensors(hass, config_entry, async_add_entities, device_name)
+        await _setup_mqtt_sensors(hass, config_entry, feed)
     else:
-        await _setup_http_sensors(hass, config_entry, async_add_entities, device_name)
+        await _setup_http_sensors(hass, config_entry, feed)
+
+
+class SensorFeed:
+    """Common HTTP/MQTT processing, before values reach HA states."""
+
+    def __init__(
+        self,
+        config_entry: ConfigEntry,
+        async_add_entities: AddEntitiesCallback,
+        device_name: str,
+        guard: GuardStorage | None,
+        lock: asyncio.Lock,
+    ) -> None:
+        self.config_entry = config_entry
+        self.async_add_entities = async_add_entities
+        self.device_name = device_name
+        self.device_info = _build_device_info(config_entry, device_name)
+        self.guard = guard
+        self.lock = lock
+        self.entities: dict[str, GPlugSensor] = {}
+        self.active = True
+
+    @callback
+    def stop(self) -> None:
+        """Prevent an old subscription from publishing after unload."""
+        self.active = False
+
+    async def async_update(
+        self, sensor_data: dict[str, Any], now: float, retained: bool = False
+    ) -> None:
+        """Resolve OBIS aliases, filter cumulative energy and update entities."""
+        async with self.lock:
+            if not self.active:
+                return
+            new_entities = []
+            checked_keys = set()
+            for key, value in sensor_data.items():
+                if key in SENSOR_SKIP_KEYS:
+                    continue
+                canonical_key = SENSOR_KEY_ALIASES.get(key, key)
+                sensor_config = SENSOR_TYPES_ENERGY.get(canonical_key)
+                if sensor_config is None and (obis := detect_obis_key(key)):
+                    canonical_key = obis
+                    sensor_config = SENSOR_TYPES_ENERGY[obis]
+                if sensor_config is None:
+                    sensor_config = _make_generic_sensor_config(key, value)
+                    canonical_key = key
+                entity_key = f"{self.config_entry.entry_id}_{canonical_key}"
+                if entity_key not in self.entities:
+                    entity = GPlugSensor(
+                        config_entry=self.config_entry,
+                        key=canonical_key,
+                        original_key=key,
+                        sensor_config=sensor_config,
+                        device_info=self.device_info,
+                        device_name=self.device_name,
+                    )
+                    self.entities[entity_key] = entity
+                    new_entities.append(entity)
+                    _LOGGER.info("Discovered gPlug sensor: %s → %s", key, canonical_key)
+
+                if (
+                    self.guard is not None
+                    and sensor_config.get("device_class") == "energy"
+                    and sensor_config.get("state_class") == "total_increasing"
+                    and sensor_config.get("unit") == "kWh"
+                ):
+                    if retained or canonical_key in checked_keys:
+                        continue
+                    checked_keys.add(canonical_key)
+                    value = await self.guard.async_value(canonical_key, value, now)
+                    if not self.active:
+                        return
+                    if value is None:
+                        continue
+                self.entities[entity_key].update_value(value)
+
+            if new_entities and self.active:
+                self.async_add_entities(new_entities)
 
 
 async def _setup_mqtt_sensors(
-    hass: HomeAssistant,
-    config_entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
-    device_name: str,
+    hass: HomeAssistant, config_entry: ConfigEntry, feed: SensorFeed
 ) -> None:
     """Set up MQTT-based sensors with auto-discovery of available keys."""
     topic = config_entry.data[CONF_MQTT_TOPIC]
-    entities: dict[str, GPlugSensor] = {}
 
-    device_info = _build_device_info(config_entry, device_name)
-
-    @callback
-    def _message_received(msg):
+    async def _message_received(msg):
         """Handle incoming MQTT messages and auto-create sensors."""
+        now = time()
         try:
             payload = json.loads(msg.payload)
         except (json.JSONDecodeError, TypeError):
             _LOGGER.warning("Invalid JSON payload on topic %s", msg.topic)
             return
-
-        # Extract sensor data from known JSON prefixes
+        if not isinstance(payload, dict):
+            return
         sensor_data = _extract_sensor_data(payload)
-
         if not sensor_data:
             _LOGGER.debug(
                 "No recognized sensor data in payload: %s", list(payload.keys())
             )
             return
-
-        new_entities = []
-        for key, value in sensor_data.items():
-            # Skip non-sensor keys
-            if key in SENSOR_SKIP_KEYS:
-                continue
-
-            # Resolve alias to canonical key
-            canonical_key = SENSOR_KEY_ALIASES.get(key, key)
-            sensor_config = SENSOR_TYPES_ENERGY.get(canonical_key)
-
-            if sensor_config is None and (obis := detect_obis_key(key)):
-                # Key from an unknown meter script, but it embeds an OBIS code
-                canonical_key = obis
-                sensor_config = SENSOR_TYPES_ENERGY[obis]
-
-            if sensor_config is None:
-                # Unknown key – create a generic sensor
-                sensor_config = _make_generic_sensor_config(key, value)
-                canonical_key = key
-
-            entity_key = f"{config_entry.entry_id}_{canonical_key}"
-
-            if entity_key not in entities:
-                entity = GPlugSensor(
-                    config_entry=config_entry,
-                    key=canonical_key,
-                    original_key=key,
-                    sensor_config=sensor_config,
-                    device_info=device_info,
-                    device_name=device_name,
-                )
-                entities[entity_key] = entity
-                new_entities.append(entity)
-                _LOGGER.info("Discovered gPlug sensor: %s → %s", key, canonical_key)
-
-            # Update existing entity value
-            entities[entity_key].update_value(value)
-
-        if new_entities:
-            async_add_entities(new_entities)
+        await feed.async_update(sensor_data, now, retained=msg.retain)
 
     unsub = await mqtt.async_subscribe(hass, topic, _message_received, qos=0)
     config_entry.async_on_unload(unsub)
@@ -175,21 +219,22 @@ async def _setup_mqtt_sensors(
 
 
 async def _setup_http_sensors(
-    hass: HomeAssistant,
-    config_entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
-    device_name: str,
+    hass: HomeAssistant, config_entry: ConfigEntry, feed: SensorFeed
 ) -> None:
-    """Set up HTTP polling sensors."""
+    """Set up HTTP polling sensors without overlapping requests."""
     host = config_entry.data[CONF_HTTP_HOST]
     interval = config_entry.data.get(CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL)
-    device_info = _build_device_info(config_entry, device_name)
-
-    entities: dict[str, GPlugSensor] = {}
     url = f"http://{host}/cm?cmnd=Status+10"
     session = async_get_clientsession(hass, verify_ssl=False)
+    poll_lock = asyncio.Lock()
 
     async def _poll_data(_now=None):
+        if poll_lock.locked() or not feed.active:
+            return
+        async with poll_lock:
+            await _poll_once()
+
+    async def _poll_once():
         """Fetch sensor data via HTTP."""
         try:
             async with session.get(
@@ -203,48 +248,14 @@ async def _setup_http_sensors(
             _LOGGER.error("Error polling gPlug at %s: %s", host, exc)
             return
 
-        # Status 10 response wraps in StatusSNS
-        payload = data.get("StatusSNS", data)
-        sensor_data = _extract_sensor_data(payload)
-
-        if not sensor_data:
+        if not isinstance(data, dict):
             return
-
-        new_entities = []
-        for key, value in sensor_data.items():
-            if key in SENSOR_SKIP_KEYS:
-                continue
-
-            canonical_key = SENSOR_KEY_ALIASES.get(key, key)
-            sensor_config = SENSOR_TYPES_ENERGY.get(canonical_key)
-
-            if sensor_config is None and (obis := detect_obis_key(key)):
-                # Key from an unknown meter script, but it embeds an OBIS code
-                canonical_key = obis
-                sensor_config = SENSOR_TYPES_ENERGY[obis]
-
-            if sensor_config is None:
-                sensor_config = _make_generic_sensor_config(key, value)
-                canonical_key = key
-
-            entity_key = f"{config_entry.entry_id}_{canonical_key}"
-
-            if entity_key not in entities:
-                entity = GPlugSensor(
-                    config_entry=config_entry,
-                    key=canonical_key,
-                    original_key=key,
-                    sensor_config=sensor_config,
-                    device_info=device_info,
-                    device_name=device_name,
-                )
-                entities[entity_key] = entity
-                new_entities.append(entity)
-
-            entities[entity_key].update_value(value)
-
-        if new_entities:
-            async_add_entities(new_entities)
+        payload = data.get("StatusSNS", data)
+        if not isinstance(payload, dict):
+            return
+        sensor_data = _extract_sensor_data(payload)
+        if sensor_data:
+            await feed.async_update(sensor_data, time())
 
     await _poll_data()
 

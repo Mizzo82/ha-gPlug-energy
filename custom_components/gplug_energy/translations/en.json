@@ -53,7 +53,17 @@
         "data": {
           "polling_interval": "Polling interval (seconds)",
           "auto_energy_dashboard": "Auto-configure Energy Dashboard",
-          "auto_lovelace_card": "Auto-register Lovelace card"
+          "auto_lovelace_card": "Auto-register Lovelace card",
+          "counter_guard": "Protect cumulative energy counters",
+          "counter_guard_max_power": "Maximum import/export power",
+          "counter_guard_max_gap": "Maximum accepted catch-up energy",
+          "counter_guard_reset": "Reset counter protection anchors"
+        },
+        "data_description": {
+          "counter_guard": "Enable only after verifying the current meter readings. Instantaneous power is not filtered.",
+          "counter_guard_max_power": "Set a realistic upper bound for the connection.",
+          "counter_guard_max_gap": "After a long outage, larger increases require a verified manual reset.",
+          "counter_guard_reset": "One-time reset for a verified meter exchange or catch-up. Verify readings before confirming."
         }
       }
     }
